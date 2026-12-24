@@ -719,6 +719,63 @@ func apiCreate(body []byte, isAdmin bool) {
 	outJSON(200, map[string]any{"ok": true, "id": newID, "message": "新增成功"})
 }
 
+// lookupServiceName 按容错规则找回真实的 service_name 与图标字段：
+//  1. 精确匹配
+//  2. 「customIcon. + 原名」补前缀匹配（与 apiCreate 规则一致）
+//  3. 按「剥掉 customIcon. 前缀并 TrimSpace 后相等」匹配，兼容点后带空格的名字
+//
+// 返回真实 service_name（供 UPDATE 使用），找不到返回 sql.ErrNoRows。
+func lookupServiceName(input string) (string, string, error) {
+	want := strings.TrimSpace(input)
+
+	var ic string
+	err := db.QueryRow(`SELECT coalesce(icon,'') FROM app_service WHERE app_id=$1 AND service_name=$2`,
+		selfAppID, input).Scan(&ic)
+	if err == nil {
+		return input, ic, nil
+	}
+	if err != sql.ErrNoRows {
+		return "", "", err
+	}
+
+	if !strings.HasPrefix(input, "customIcon.") && !strings.HasPrefix(input, "iconManager.") {
+		alt := "customIcon." + input
+		err = db.QueryRow(`SELECT coalesce(icon,'') FROM app_service WHERE app_id=$1 AND service_name=$2`,
+			selfAppID, alt).Scan(&ic)
+		if err == nil {
+			return alt, ic, nil
+		}
+		if err != sql.ErrNoRows {
+			return "", "", err
+		}
+	}
+
+	rows, qerr := db.Query(`SELECT service_name, coalesce(icon,'') FROM app_service WHERE app_id=$1`, selfAppID)
+	if qerr != nil {
+		return "", "", qerr
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var sn, ic2 string
+		if rows.Scan(&sn, &ic2) != nil {
+			continue
+		}
+		if serviceNameEquals(sn, input, want) {
+			return sn, ic2, nil
+		}
+	}
+	return "", "", sql.ErrNoRows
+}
+
+// serviceNameEquals 判断输入是否指向该条 service_name（纯函数，便于单测）。
+func serviceNameEquals(stored, input, wantTrim string) bool {
+	stripped := strings.TrimSpace(strings.TrimPrefix(stored, "customIcon."))
+	if strings.TrimSpace(stored) == wantTrim || stripped == wantTrim {
+		return true
+	}
+	return strings.TrimSpace(strings.TrimPrefix(input, "customIcon.")) == stripped
+}
+
 func apiUpdate(body []byte, isAdmin bool) {
 	if !isAdmin {
 		outErr(403, "仅管理员可操作")
@@ -738,17 +795,16 @@ func apiUpdate(body []byte, isAdmin bool) {
 		return
 	}
 
-	var cur string
-	err := db.QueryRow(`SELECT coalesce(icon,'') FROM app_service WHERE app_id=$1 AND service_name=$2`,
-		selfAppID, p.ServiceName).Scan(&cur)
+	sn, cur, err := lookupServiceName(p.ServiceName)
 	if err == sql.ErrNoRows {
-		outErr(404, "不存在")
+		outErr(404, "不存在（service_name="+p.ServiceName+"）")
 		return
 	}
 	if err != nil {
 		outErr(500, err.Error())
 		return
 	}
+	p.ServiceName = sn
 
 	iconPath := cur
 	if strings.TrimSpace(p.IconBase64) != "" {
@@ -763,6 +819,16 @@ func apiUpdate(body []byte, isAdmin bool) {
 			return
 		}
 		iconPath = "ui/images/" + name
+	} else if n := strings.TrimSpace(p.IconName); n != "" {
+		if !safeIconName(n) {
+			outErr(400, "图标文件名不合法")
+			return
+		}
+		if _, e := os.Stat(filepath.Join(imagesDir(), filepath.Base(n))); e != nil {
+			outErr(400, "图标文件不存在，请重新上传")
+			return
+		}
+		iconPath = "ui/images/" + filepath.Base(n)
 	}
 
 	_, err = db.Exec(`UPDATE app_service SET title=$1, icon=$2, "type"=$3, url=$4,

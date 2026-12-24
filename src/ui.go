@@ -741,8 +741,8 @@ function buildUrl(){
 $('#btnSave').addEventListener('click', async () => {
   const url = buildUrl();
   const payload = {
-    service_name: $('#fName').value.trim(),
-    title: $('#fTitle').value.trim(),
+    // 编辑时 service_name 用原始完整名（输入框显示的是剥掉 customIcon. 前缀的名字）
+    service_name: (EDITING || $('#fName').value.trim()),
     type: $('#fType').value,
     url: url,
     is_admin: document.querySelector('input[name=fAdmin]:checked').value === 't'
