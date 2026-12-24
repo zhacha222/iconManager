@@ -25,6 +25,7 @@ import (
 	"image/png"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -177,6 +178,8 @@ func serveCGI() {
 		apiList(isAdmin)
 	case req.Path == "/api/icon":
 		apiIconFile(req.Query)
+	case req.Path == "/api/proxy-image":
+		apiProxyImage(req.Query, isAdmin)
 	case req.Path == "/api/service":
 		apiService(req.Query)
 	case req.Path == "/api/create":
@@ -354,19 +357,83 @@ func loadDisabled() []Icon {
 }
 
 // ---------- 图片处理 ----------
+// cropCenterSquare 居中裁剪正方形区域（裁掉多余的长边部分，不拉伸）。
+func cropCenterSquare(src image.Image) image.Image {
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	side := w
+	if h < side {
+		side = h
+	}
+	if side <= 0 {
+		return src
+	}
+	x0 := b.Min.X + (w-side)/2
+	y0 := b.Min.Y + (h-side)/2
+	r := image.Rect(x0, y0, x0+side, y0+side)
+	type subImager interface{ SubImage(image.Rectangle) image.Image }
+	if s, ok := src.(subImager); ok {
+		return s.SubImage(r)
+	}
+	dst := image.NewRGBA(r)
+	draw.Draw(dst, r, src, image.Point{x0, y0}, draw.Src)
+	return dst
+}
 
+// resizeTo 双线性插值缩放到指定宽高（比最近邻平滑，缩小不糊）。
 func resizeTo(src image.Image, w, h int) *image.RGBA {
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
 	sb := src.Bounds()
 	sw, sh := sb.Dx(), sb.Dy()
-	if sw == 0 || sh == 0 {
+	if sw == 0 || sh == 0 || w <= 0 || h <= 0 {
 		return dst
 	}
+	at := func(x, y int) (float64, float64, float64, float64) {
+		if x < 0 {
+			x = 0
+		} else if x >= sw {
+			x = sw - 1
+		}
+		if y < 0 {
+			y = 0
+		} else if y >= sh {
+			y = sh - 1
+		}
+		c := color.RGBAModel.Convert(src.At(sb.Min.X+x, sb.Min.Y+y)).(color.RGBA)
+		return float64(c.R), float64(c.G), float64(c.B), float64(c.A)
+	}
+	clamp := func(v float64) uint8 {
+		if v < 0 {
+			return 0
+		}
+		if v > 255 {
+			return 255
+		}
+		return uint8(v + 0.5)
+	}
 	for y := 0; y < h; y++ {
-		sy := sb.Min.Y + y*sh/h
+		fy := (float64(y)+0.5)*float64(sh)/float64(h) - 0.5
+		y0 := int(math.Floor(fy))
+		wy := fy - float64(y0)
 		for x := 0; x < w; x++ {
-			sx := sb.Min.X + x*sw/w
-			dst.Set(x, y, src.At(sx, sy))
+			fx := (float64(x)+0.5)*float64(sw)/float64(w) - 0.5
+			x0 := int(math.Floor(fx))
+			wx := fx - float64(x0)
+			r00, g00, b00, a00 := at(x0, y0)
+			r10, g10, b10, a10 := at(x0+1, y0)
+			r01, g01, b01, a01 := at(x0, y0+1)
+			r11, g11, b11, a11 := at(x0+1, y0+1)
+			mix := func(p00, p10, p01, p11 float64) uint8 {
+				top := p00*(1-wx) + p10*wx
+				bot := p01*(1-wx) + p11*wx
+				return clamp(top*(1-wy) + bot*wy)
+			}
+			dst.SetRGBA(x, y, color.RGBA{
+				mix(r00, r10, r01, r11),
+				mix(g00, g10, g01, g11),
+				mix(b00, b10, b01, b11),
+				mix(a00, a10, a01, a11),
+			})
 		}
 	}
 	return dst
@@ -474,20 +541,56 @@ func safeIconName(n string) bool {
 	return true
 }
 
-func saveIconSizes(baseName string, data []byte) (string, error) {
+// composeSquare 生成 sz×sz 图标画布。
+//   mode == "contain"：不裁剪，等比缩放后居中放在画布上（留边）
+//   其它（默认 "crop"）：先居中裁剪成正方形再缩放，不变形
+func composeSquare(src image.Image, sz int, mode string) *image.RGBA {
+	canvas := image.NewRGBA(image.Rect(0, 0, sz, sz))
+	draw.Draw(canvas, canvas.Bounds(), &image.Uniform{color.White}, image.Point{}, draw.Src)
+
+	b := src.Bounds()
+	bw, bh := b.Dx(), b.Dy()
+	if bw <= 0 || bh <= 0 {
+		return canvas
+	}
+
+	if mode == "contain" {
+		w, h := sz, sz
+		if bw > bh {
+			h = int(float64(sz)*float64(bh)/float64(bw) + 0.5)
+		} else {
+			w = int(float64(sz)*float64(bw)/float64(bh) + 0.5)
+		}
+		if w < 1 {
+			w = 1
+		}
+		if h < 1 {
+			h = 1
+		}
+		out := resizeTo(src, w, h)
+		dr := image.Rect((sz-w)/2, (sz-h)/2, (sz-w)/2+w, (sz-h)/2+h)
+		draw.Draw(canvas, dr, out, image.Point{}, draw.Over)
+		return canvas
+	}
+
+	// 默认：居中裁剪正方形
+	sq := cropCenterSquare(src)
+	out := resizeTo(sq, sz, sz)
+	draw.Draw(canvas, canvas.Bounds(), out, image.Point{}, draw.Over)
+	return canvas
+}
+
+func saveIconSizes(baseName string, data []byte, mode string) (string, error) {
 	src, format, err := decodeAny(data)
 	if err != nil {
 		return "", fmt.Errorf("无法解析图片（支持 %s）: %w", supportedFormats, err)
 	}
 	if logf != nil {
-		logf.Printf("图标解码成功: format=%s size=%d", format, len(data))
+		logf.Printf("图标解码成功: format=%s size=%d mode=%s", format, len(data), mode)
 	}
 	os.MkdirAll(imagesDir(), 0o755)
 	for _, sz := range []int{256, 64} {
-		out := resizeTo(src, sz, sz)
-		canvas := image.NewRGBA(image.Rect(0, 0, sz, sz))
-		draw.Draw(canvas, canvas.Bounds(), &image.Uniform{color.White}, image.Point{}, draw.Src)
-		draw.Draw(canvas, canvas.Bounds(), out, image.Point{}, draw.Over)
+		canvas := composeSquare(src, sz, mode)
 		p := filepath.Join(imagesDir(), fmt.Sprintf("%s_%d.png", baseName, sz))
 		f, err := os.Create(p)
 		if err != nil {
@@ -685,7 +788,7 @@ func apiCreate(body []byte, isAdmin bool) {
 			outErr(400, "图标 base64 解析失败")
 			return
 		}
-		name, e := saveIconSizes(esc(p.ServiceName), raw)
+		name, e := saveIconSizes(esc(p.ServiceName), raw, "crop")
 		if e != nil {
 			outErr(400, "图标保存失败: "+e.Error())
 			return
@@ -813,7 +916,7 @@ func apiUpdate(body []byte, isAdmin bool) {
 			outErr(400, "图标 base64 解析失败")
 			return
 		}
-		name, e := saveIconSizes(esc(p.ServiceName), raw)
+		name, e := saveIconSizes(esc(p.ServiceName), raw, "crop")
 		if e != nil {
 			outErr(400, "图标保存失败: "+e.Error())
 			return
@@ -1005,7 +1108,8 @@ func apiUpload(body []byte, isAdmin bool) {
 	var req struct {
 		FileName string `json:"file_name"`
 		Base64   string `json:"base64"`
-		ImageURL string `json:"image_url"` // 新增：从 URL 获取图标
+		ImageURL string `json:"image_url"` // 从 URL 获取图标
+		CropMode string `json:"crop_mode"` // crop(默认居中裁剪) / contain
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		outErr(400, "参数解析失败")
@@ -1052,7 +1156,7 @@ func apiUpload(body []byte, isAdmin bool) {
 	if len(name) > 40 {
 		name = name[:40]
 	}
-	fn, err := saveIconSizes(name, raw)
+	fn, err := saveIconSizes(name, raw, req.CropMode)
 	if err != nil {
 		outErr(400, err.Error())
 		return
@@ -1060,6 +1164,38 @@ func apiUpload(body []byte, isAdmin bool) {
 	outJSON(200, map[string]any{"ok": true, "icon_name": fn})
 }
 
+// apiProxyImage 代理拉取图片并直接返回二进制（同源）。
+// 作用：「从 URL 获取图标」时，前端要把图片画进 canvas 做自定义裁剪，
+// 跨域图片会污染 canvas（toDataURL 抛错），经本接口同源返回即可正常裁剪。
+func apiProxyImage(rawQuery string, isAdmin bool) {
+	if !isAdmin {
+		outErr(403, "仅管理员可操作")
+		return
+	}
+	vals, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		outErr(400, "参数错误")
+		return
+	}
+	imgURL := strings.TrimSpace(vals.Get("url"))
+	if imgURL == "" {
+		outErr(400, "缺少 url")
+		return
+	}
+	data, err := fetchImageFromURL(imgURL)
+	if err != nil {
+		outErr(400, err.Error())
+		return
+	}
+	ct := http.DetectContentType(data)
+	if strings.HasPrefix(ct, "text/html") {
+		ct = "application/octet-stream"
+	}
+	fmt.Println("Content-Type: " + ct)
+	fmt.Println("Cache-Control: no-store")
+	fmt.Println()
+	os.Stdout.Write(data)
+}
 func apiReload(isAdmin bool) {
 	if !isAdmin {
 		outErr(403, "仅管理员可操作")

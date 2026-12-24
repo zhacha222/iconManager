@@ -186,6 +186,25 @@ html.dark .tag--success{background:#1c2518;border-color:#274723}
 .url-row .el-input__inner{flex:1;min-width:0}
 .url-row .el-btn{white-space:nowrap;flex-shrink:0}
 
+/* 自定义图片裁剪（对齐原扩展交互：左 1:1 选框九宫格 + 右预览） */
+.cropbox-wrap{width:100%;max-width:840px;background:var(--bg);border-radius:8px;
+  box-shadow:0 12px 32px rgba(0,0,0,.25);overflow:hidden}
+.cropbox-wrap .cb-head{padding:16px 22px;font-size:16px;font-weight:600;color:var(--text-0);
+  border-bottom:1px solid var(--border-l2)}
+.cropbox-wrap .cb-body{padding:20px 22px;display:flex;gap:22px;align-items:flex-start;flex-wrap:wrap}
+.crop-stage{position:relative;width:480px;height:380px;max-width:100%;border-radius:6px;overflow:hidden;
+  background:#2b2f36;touch-action:none;user-select:none}
+.crop-stage canvas{display:block}
+.crop-preview-box{text-align:center}
+.crop-preview-title{font-size:13px;color:var(--text-2);margin-bottom:10px}
+.crop-preview-img{width:128px;height:128px;border-radius:8px;border:1px solid var(--border-l2);
+  background:#f5f7fa}
+.crop-tip{font-size:12px;color:var(--text-2);margin-top:10px;line-height:1.6}
+.cropbox-wrap .cb-foot{padding:14px 22px 18px;display:flex;justify-content:flex-end;gap:10px;
+  border-top:1px solid var(--border-l2);flex-wrap:wrap}
+.crop-tools{display:flex;gap:8px;align-items:center;margin-top:10px;flex-wrap:wrap}
+.crop-tools .el-btn{padding:4px 10px;font-size:12px}
+
 select.el-input__inner{cursor:pointer}
 
 /* 弹窗（确认框） */
@@ -422,6 +441,33 @@ html.dark #toast.err{background:#2b1d1d;border-color:#472626}
     <div class="mb-foot">
       <button class="el-btn" id="mbCancel">取消</button>
       <button class="el-btn el-btn--primary" id="mbOk">确定</button>
+    </div>
+  </div>
+</div>
+
+<!-- 自定义图片裁剪 -->
+<div class="mask" id="cropMask">
+  <div class="cropbox-wrap">
+    <div class="cb-head"><span>图片裁剪</span></div>
+    <div class="cb-body">
+      <div>
+        <div class="crop-stage" id="cropStage"><canvas id="cropCanvas"></canvas></div>
+        <div class="crop-tools">
+          <button class="el-btn" id="cropZoomOut" type="button">缩小选框</button>
+          <button class="el-btn" id="cropZoomIn" type="button">放大选框</button>
+          <button class="el-btn" id="cropReset" type="button">重置</button>
+        </div>
+      </div>
+      <div class="crop-preview-box">
+        <div class="crop-preview-title">预览 (256×256)</div>
+        <canvas class="crop-preview-img" id="cropPrev" width="256" height="256"></canvas>
+      </div>
+      <div class="crop-tip" style="width:100%">拖动选框调整位置，拖动四角或边中手柄调整大小，始终为 1:1 比例</div>
+    </div>
+    <div class="cb-foot">
+      <button class="el-btn" id="cropRaw" type="button" style="margin-right:auto">不裁剪直接用</button>
+      <button class="el-btn" id="cropCancel" type="button">取消</button>
+      <button class="el-btn el-btn--primary" id="cropOk" type="button">确定裁剪</button>
     </div>
   </div>
 </div>
@@ -665,16 +711,262 @@ async function openEdit(name){
   }catch(e){ toast('加载失败：' + e.message, 'err'); }
 }
 
-/* 统一：把选好的图片显示到预览框
-   dataUrl 可以是 data: URI（本地文件），也可以是服务端图片地址（URL 获取） */
-function showIconPreview(dataUrl, savedName){
-  UPLOADED = savedName ? ('saved:' + savedName) : dataUrl;
+/* ================= 自定义裁剪（对齐原扩展：左选框九宫格 + 右预览） ================= */
+let UPLOAD_RAW = null;     // 原始图片 dataURL（供裁剪/重裁使用）
+let CROP_CB = null;        // 裁剪完成回调
+let cropImg = null, cropGeom = null, cropSel = null, cropDrag = null;
+
+function showIconPreview(dataUrl){
+  UPLOADED = dataUrl;
   const box = $('#upBox');
   box.className = 'upload-area has';
-  box.innerHTML = '<img src="' + dataUrl + '" alt="">点击更换图片';
+  box.innerHTML = '<img src="' + dataUrl + '" alt="">点击更换或重新裁剪';
+}
+function currentCropMode(){ return 'crop'; }
+
+function resetCropState(){
+  cropImg = null; cropGeom = null; cropSel = null; cropDrag = null;
 }
 
-/* 本地选择（支持多格式） */
+function cropMinSize(){ return Math.min(20, cropGeom ? cropGeom.dispW : 20); }
+
+function fitSel(){
+  const g = cropGeom;
+  const maxS = Math.min(g.dispW, g.dispH);
+  let s = Math.min(maxS * 0.8, maxS);
+  if(s < 10) s = maxS;
+  cropSel = { x: g.offX + (g.dispW - s)/2, y: g.offY + (g.dispH - s)/2, size: s };
+}
+
+function drawCropAll(){
+  if(!cropImg || !cropGeom || !cropSel) return;
+  const cv = $('#cropCanvas'), ctx = cv.getContext('2d'), g = cropGeom, sel = cropSel;
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  // 底图
+  ctx.fillStyle = '#2b2f36'; ctx.fillRect(0, 0, cv.width, cv.height);
+  ctx.drawImage(cropImg, g.offX, g.offY, g.dispW, g.dispH);
+  // 选框外遮罩（4 块）
+  ctx.fillStyle = 'rgba(0,0,0,0.55)';
+  ctx.fillRect(0, 0, cv.width, sel.y);
+  ctx.fillRect(0, sel.y + sel.size, cv.width, cv.height - (sel.y + sel.size));
+  ctx.fillRect(0, sel.y, sel.x, sel.size);
+  ctx.fillRect(sel.x + sel.size, sel.y, cv.width - (sel.x + sel.size), sel.size);
+  // 九宫格线
+  ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 1;
+  for(const k of [1/3, 2/3]){
+    ctx.beginPath(); ctx.moveTo(sel.x + sel.size*k, sel.y); ctx.lineTo(sel.x + sel.size*k, sel.y + sel.size); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(sel.x, sel.y + sel.size*k); ctx.lineTo(sel.x + sel.size, sel.y + sel.size*k); ctx.stroke();
+  }
+  // 选框边框
+  ctx.strokeStyle = '#409eff'; ctx.lineWidth = 2;
+  ctx.strokeRect(sel.x, sel.y, sel.size, sel.size);
+  // 8 个手柄
+  for(const h of cropHandles(sel)){
+    ctx.fillStyle = '#fff'; ctx.strokeStyle = '#409eff'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.rect(h.x - 5, h.y - 5, 10, 10); ctx.fill(); ctx.stroke();
+  }
+}
+
+function cropHandles(sel){
+  const x1 = sel.x, y1 = sel.y, x2 = sel.x + sel.size, y2 = sel.y + sel.size;
+  const cx = (x1 + x2)/2, cy = (y1 + y2)/2;
+  return [
+    {h:'nw', x:x1, y:y1}, {h:'n', x:cx, y:y1}, {h:'ne', x:x2, y:y1},
+    {h:'e', x:x2, y:cy},  {h:'se', x:x2, y:y2}, {h:'s', x:cx, y:y2},
+    {h:'sw', x:x1, y:y2}, {h:'w', x:x1, y:cy}
+  ];
+}
+
+function hitHandle(px, py){
+  if(!cropSel) return null;
+  for(const h of cropHandles(cropSel)){
+    if(Math.abs(px - h.x) <= 9 && Math.abs(py - h.y) <= 9) return h.h;
+  }
+  return null;
+}
+
+function cropEventPos(e){
+  const r = $('#cropCanvas').getBoundingClientRect();
+  const cx = (e.touches && e.touches[0] ? e.touches[0].clientX : e.clientX) - r.left;
+  const cy = (e.touches && e.touches[0] ? e.touches[0].clientY : e.clientY) - r.top;
+  return { x: cx * ($('#cropCanvas').width / r.width), y: cy * ($('#cropCanvas').height / r.height) };
+}
+
+function applyCropDrag(pos){
+  const g = cropGeom, d = cropDrag;
+  const dx = pos.x - d.sx, dy = pos.y - d.sy;
+  if(d.mode === 'move'){
+    let nx = d.sel.x + dx, ny = d.sel.y + dy;
+    nx = Math.max(g.offX, Math.min(g.offX + g.dispW - d.sel.size, nx));
+    ny = Math.max(g.offY, Math.min(g.offY + g.dispH - d.sel.size, ny));
+    cropSel = { x: nx, y: ny, size: d.sel.size };
+    return;
+  }
+  // resize：保持 1:1，锚定对侧/对角，限制在图片显示区内
+  const dirX = d.mode.indexOf('w') >= 0 ? -1 : (d.mode.indexOf('e') >= 0 ? 1 : 0);
+  const dirY = d.mode.indexOf('n') >= 0 ? -1 : (d.mode.indexOf('s') >= 0 ? 1 : 0);
+  const s0 = d.sel.size;
+  // 锚点坐标（不动的那条边或角）
+  const ax = dirX < 0 ? d.sel.x + s0 : d.sel.x;
+  const ay = dirY < 0 ? d.sel.y + s0 : d.sel.y;
+  const minS = Math.min(20, Math.min(g.dispW, g.dispH));
+  let maxS = Infinity;
+  if(dirX < 0) maxS = Math.min(maxS, ax - g.offX);
+  else if(dirX > 0) maxS = Math.min(maxS, g.offX + g.dispW - ax);
+  if(dirY < 0) maxS = Math.min(maxS, ay - g.offY);
+  else if(dirY > 0) maxS = Math.min(maxS, g.offY + g.dispH - ay);
+
+  let size;
+  if(dirX !== 0 && dirY !== 0){
+    const m1 = (pos.x - ax) * dirX;
+    const m2 = (pos.y - ay) * dirY;
+    size = (m1 + m2) / 2;
+  } else if(dirX !== 0){
+    size = (pos.x - ax) * dirX;
+  } else {
+    size = (pos.y - ay) * dirY;
+  }
+  size = Math.max(minS, Math.min(maxS, size));
+  let nx = dirX < 0 ? ax - size : (dirX > 0 ? ax : ax - size/2);
+  let ny = dirY < 0 ? ay - size : (dirY > 0 ? ay : ay - size/2);
+  nx = Math.max(g.offX, Math.min(g.offX + g.dispW - size, nx));
+  ny = Math.max(g.offY, Math.min(g.offY + g.dispH - size, ny));
+  cropSel = { x: nx, y: ny, size: size };
+}
+
+function updateCropPreview(){
+  if(!cropImg || !cropGeom || !cropSel) return;
+  const g = cropGeom, sel = cropSel;
+  const sx = (sel.x - g.offX) / g.scale;
+  const sy = (sel.y - g.offY) / g.scale;
+  const ss = sel.size / g.scale;
+  const pv = $('#cropPrev'), ctx = pv.getContext('2d');
+  ctx.clearRect(0, 0, pv.width, pv.height);
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, pv.width, pv.height);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(cropImg, sx, sy, ss, ss, 0, 0, pv.width, pv.height);
+  drawCropAll();
+}
+
+function openCropper(dataUrl, onOk){
+  CROP_CB = onOk;
+  UPLOAD_RAW = dataUrl;
+  const img = new Image();
+  img.onload = () => {
+    const stage = $('#cropStage');
+    const W = stage.clientWidth || 480, H = stage.clientHeight || 380;
+    const cv = $('#cropCanvas');
+    cv.width = W; cv.height = H;
+    const scale = Math.min(W / img.naturalWidth, H / img.naturalHeight);
+    const dispW = img.naturalWidth * scale, dispH = img.naturalHeight * scale;
+    cropImg = img;
+    cropGeom = { scale: scale, offX: (W - dispW)/2, offY: (H - dispH)/2, dispW: dispW, dispH: dispH };
+    fitSel();
+    $('#cropMask').classList.add('show');
+    updateCropPreview();
+  };
+  img.onerror = () => {
+    toast('该图片格式无法在线预览，已按居中裁剪处理', 'ok');
+    fallbackUpload(dataUrl);
+  };
+  img.src = dataUrl;
+}
+
+function closeCropper(){
+  $('#cropMask').classList.remove('show');
+  resetCropState();
+  CROP_CB = null;
+}
+
+/* 鼠标与触屏兼容：统一用 Mouse 事件 + Touch 事件 */
+function bindCropPointer(){
+  const cv = $('#cropCanvas');
+  const start = e => {
+    if(!cropSel) return;
+    const pos = cropEventPos(e);
+    const h = hitHandle(pos.x, pos.y);
+    const inSel = pos.x >= cropSel.x && pos.x <= cropSel.x + cropSel.size &&
+                  pos.y >= cropSel.y && pos.y <= cropSel.y + cropSel.size;
+    if(h) cropDrag = { mode: h, sx: pos.x, sy: pos.y, sel: Object.assign({}, cropSel) };
+    else if(inSel) cropDrag = { mode: 'move', sx: pos.x, sy: pos.y, sel: Object.assign({}, cropSel) };
+    if(cropDrag) e.preventDefault();
+  };
+  const move = e => {
+    if(!cropDrag) return;
+    e.preventDefault();
+    applyCropDrag(cropEventPos(e));
+    updateCropPreview();
+  };
+  const end = () => { cropDrag = null; };
+  cv.addEventListener('mousedown', start);
+  window.addEventListener('mousemove', move);
+  window.addEventListener('mouseup', end);
+  cv.addEventListener('touchstart', start, {passive:false});
+  window.addEventListener('touchmove', move, {passive:false});
+  window.addEventListener('touchend', end);
+}
+
+function cropZoom(factor){
+  if(!cropSel || !cropGeom) return;
+  const g = cropGeom, sel = cropSel;
+  const minS = Math.min(20, Math.min(g.dispW, g.dispH));
+  const maxS = Math.min(g.dispW, g.dispH);
+  const ns = Math.max(minS, Math.min(maxS, sel.size * factor));
+  const cx = sel.x + sel.size/2, cy = sel.y + sel.size/2;
+  let nx = cx - ns/2, ny = cy - ns/2;
+  nx = Math.max(g.offX, Math.min(g.offX + g.dispW - ns, nx));
+  ny = Math.max(g.offY, Math.min(g.offY + g.dispH - ns, ny));
+  cropSel = { x: nx, y: ny, size: ns };
+  updateCropPreview();
+}
+
+$('#cropZoomIn').addEventListener('click', () => cropZoom(0.9));
+$('#cropZoomOut').addEventListener('click', () => cropZoom(1.1));
+$('#cropReset').addEventListener('click', () => { fitSel(); updateCropPreview(); });
+$('#cropCancel').addEventListener('click', closeCropper);
+$('#cropMask').addEventListener('click', e => { if(e.target === $('#cropMask')) closeCropper(); });
+
+$('#cropOk').addEventListener('click', () => {
+  if(!cropImg || !cropGeom || !cropSel) return;
+  const g = cropGeom, sel = cropSel;
+  const sx = (sel.x - g.offX) / g.scale;
+  const sy = (sel.y - g.offY) / g.scale;
+  const ss = sel.size / g.scale;
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 256;
+  const ctx = c.getContext('2d');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(cropImg, sx, sy, ss, ss, 0, 0, 256, 256);
+  const out = c.toDataURL('image/png');
+  const cb = CROP_CB;
+  closeCropper();
+  if(cb) cb(out);
+});
+
+$('#cropRaw').addEventListener('click', () => {
+  const raw = UPLOAD_RAW, cb = CROP_CB;
+  closeCropper();
+  if(cb && raw) cb(raw);
+});
+
+/* 浏览器无法解码的格式（如 ICO/TIFF）退回后端处理 */
+async function fallbackUpload(dataUrl, fileName){
+  try{
+    const r = await post('/api/upload', { base64: dataUrl, file_name: fileName || 'icon.png', crop_mode: currentCropMode() });
+    if(r && r.icon_name){
+      const url = '/api/icon?f=' + encodeURIComponent('ui/images/' + r.icon_name) + '&t=' + Date.now();
+      UPLOADED = 'saved:' + r.icon_name;
+      const box = $('#upBox');
+      box.className = 'upload-area has';
+      box.innerHTML = '<img src="' + url + '" alt="">已生成图标（点击更换）';
+      toast('图标已处理', 'ok');
+    }
+  }catch(e){ toast('处理失败：' + e.message, 'err'); }
+}
+
+/* 本地选图：直接进裁剪器 */
 $('#upBox').addEventListener('click', () => {
   const inp = document.createElement('input');
   inp.type = 'file';
@@ -684,13 +976,17 @@ $('#upBox').addEventListener('click', () => {
     if(!f) return;
     if(f.size > 8*1024*1024){ toast('图片不能超过 8 MB', 'err'); return; }
     const rd = new FileReader();
-    rd.onload = () => showIconPreview(rd.result);
+    rd.onload = () => openCropper(rd.result, dataUrl => {
+      UPLOADED = dataUrl;
+      showIconPreview(dataUrl);
+      UPLOADED = dataUrl;
+    });
     rd.readAsDataURL(f);
   };
   inp.click();
 });
 
-/* 从 URL 获取图标 */
+/* 从 URL 获取：经后端同源代理取图 → 进裁剪器 */
 async function fetchIconFromUrl(){
   const url = ($('#fIconUrl').value || '').trim();
   if(!url){ toast('请先填写图片 URL', 'err'); return; }
@@ -699,14 +995,26 @@ async function fetchIconFromUrl(){
   const old = btn.textContent;
   btn.disabled = true; btn.textContent = '获取中…';
   try{
-    const r = await post('/api/upload', { image_url: url });
-    if(r && r.icon_name){
-      // 用后端已落盘的图做预览，避免浏览器跨域拦截
-      showIconPreview('/api/icon?f=' + encodeURIComponent('ui/images/' + r.icon_name) + '&t=' + Date.now(), r.icon_name);
-      toast('图标已获取', 'ok');
-    }else{
-      toast((r && r.error) || '获取失败', 'err');
+    const u = new URL('api/proxy-image?url=' + encodeURIComponent(url), document.baseURI).href;
+    const resp = await fetch(u);
+    const ct = resp.headers.get('content-type') || '';
+    if(ct.includes('json')){
+      const j = await resp.json();
+      throw new Error((j && j.error) || '获取失败');
     }
+    if(!resp.ok) throw new Error('HTTP ' + resp.status);
+    const blob = await resp.blob();
+    const dataUrl = await new Promise((res, rej) => {
+      const rd = new FileReader();
+      rd.onload = () => res(rd.result);
+      rd.onerror = () => rej(new Error('读取图片失败'));
+      rd.readAsDataURL(blob);
+    });
+    openCropper(dataUrl, out => {
+      UPLOADED = out;
+      showIconPreview(out);
+      UPLOADED = out;
+    });
   }catch(e){
     toast('获取失败：' + e.message, 'err');
   }finally{
@@ -717,7 +1025,7 @@ $('#btnFetchIcon').addEventListener('click', fetchIconFromUrl);
 $('#fIconUrl').addEventListener('keydown', e => {
   if(e.key === 'Enter'){ e.preventDefault(); fetchIconFromUrl(); }
 });
-
+bindCropPointer();
 /* 组装地址 */
 function buildUrl(){
   const urlType = document.querySelector('input[name=fUrlType]:checked').value;

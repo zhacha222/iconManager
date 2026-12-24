@@ -88,6 +88,8 @@ const sandbox = {
     return makeEl(sel);
   },
   $$: () => [],
+  addEventListener: () => {},
+  removeEventListener: () => {},
   toast: (msg, type) => { toastMsg = msg + ' (' + type + ')'; },
   confirmBox: async () => true,
   fetch: async (url, opts) => {
