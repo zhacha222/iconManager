@@ -726,8 +726,13 @@ async function openEdit(name){
     $('#fType').value = it.type || 'url';
     $('#fFullUrl').value = it.full_url || '';
 
-    const u = it.url || '';
-    // 含 ${host} 或不带 http 前缀的相对路径 → NAS内部；完整 http(s) 外部地址 → 外部链接
+    let u = it.url || '';
+    // 若存的是跳转地址（本应用 /jump?to= 或官方 ?toURL=），解码还原真实外部链接用于编辑回显
+    const jm = u.match(/(?:\/jump\?to=|[?&]toURL=)([^&]+)/);
+    if(jm){
+      try{ u = decodeURIComponent(jm[1]); }catch(e){}
+    }
+    // 完整外部 http(s) 地址（非 ${host} 本机）→ 外部链接；否则按 NAS 内部端口+路径处理
     const isExt = /^https?:\/\//i.test(u) && u.indexOf('${host}') < 0;
     if(isExt){
       document.querySelector('input[name=fUrlType][value="2"]').checked = true;
@@ -1068,8 +1073,9 @@ bindCropPointer();
 function buildUrl(){
   const urlType = (document.querySelector('input[name=fUrlType]:checked') || {}).value || '1';
   if(urlType === '2'){
-    // 外部链接：直接取外部链接框的完整地址
-    return $('#fExtUrl').value.trim();
+    // 外部链接：飞牛桌面只解析含 ${host} 的地址，直接存外部域名会丢 host。
+    // 与官方扩展同理，存本应用 /jump 跳转地址（编码保留 # 片段），打开后跳到目标网址。
+    return 'http://${host}/cgi/ThirdParty/iconManager/index.cgi/jump?to=' + encodeURIComponent($('#fExtUrl').value.trim());
   }
   // NAS内部：端口 + 相对路径 → http://${host}[:port]/path
   const port = $('#fPort').value.trim();

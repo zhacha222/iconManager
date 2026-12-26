@@ -1,4 +1,4 @@
-﻿// URL 类型切换专项测试（NAS内部 / 外部链接 的界面与提交 payload）
+// URL 类型切换专项测试（NAS内部 / 外部链接 的界面与提交 payload）
 const fs = require('fs');
 const vm = require('vm');
 
@@ -116,7 +116,7 @@ const save = async () => { capturedPost = null; getEl('toast').textContent = '';
   ok(capturedPost && capturedPost.url.endsWith('/api/create'), '向 /api/create 发请求');
   if (capturedPost) {
     const b = capturedPost.body;
-    ok(b.url === 'https://example.com:8443/panel', 'url 为外部链接原样（当前: ' + b.url + '）');
+    const expUrl = 'http://' + String.fromCharCode(36) + '{host}/cgi/ThirdParty/iconManager/index.cgi/jump?to=' + encodeURIComponent('https://example.com:8443/panel'); ok(b.url === expUrl, 'url 为本机跳转地址');
     ok(b.type === 'url', 'type 为 url');
     ok(b.full_url === 'https://pub.example.com/', 'full_url 已随请求提交（当前: ' + b.full_url + '）');
   }
@@ -146,9 +146,9 @@ const save = async () => { capturedPost = null; getEl('toast').textContent = '';
   ok(!capturedPost && getEl('toast').textContent.includes('相对路径'), 'NAS内部拒绝 http(s) 完整网址（' + getEl('toast').textContent + '）');
 
   console.log('=== 7. 编辑外部链接图标回显 ===');
-  serviceResp = { service_name: 'customIcon.ext1', title: '外部', type: 'url', url: 'https://foo.bar/x', full_url: 'https://full.bar', is_admin: true, icon_url: '' };
+  serviceResp = { service_name: 'customIcon.ext1', title: '外部', type: 'url', url: 'http://\System.Management.Automation.Internal.Host.InternalHost/cgi/ThirdParty/iconManager/index.cgi/jump?to=' + encodeURIComponent('https://agg.zhacha.ccwu.cc/#agg'), full_url: 'https://full.bar', is_admin: true, icon_url: '' };
   await vm.runInContext('openEdit("customIcon.ext1")', sandbox);
-  ok(r2.checked && getEl('fExtUrl').value === 'https://foo.bar/x', '外部链接图标编辑时自动选中「外部链接」并填入 fExtUrl');
+  ok(r2.checked && getEl('fExtUrl').value === 'https://agg.zhacha.ccwu.cc/#agg', '外部链接图标编辑时自动选中「外部链接」并填入 fExtUrl');
   ok(getEl('fFullUrl').value === 'https://full.bar', '自定义 URL 正确回显');
 
   console.log('=== 8. 编辑 NAS内部图标回显端口与路径 ===');

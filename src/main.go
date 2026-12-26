@@ -16,6 +16,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"html"
 	"fmt"
 	"image"
 	"image/color"
@@ -175,6 +176,8 @@ func serveCGI() {
 	switch {
 	case req.Path == "/" || req.Path == "":
 		writeHTML()
+	case req.Path == "/jump":
+		apiJump(req.Query)
 	case req.Path == "/api/icons":
 		apiList(isAdmin)
 	case req.Path == "/api/icon":
@@ -1169,6 +1172,40 @@ func apiUpload(body []byte, isAdmin bool) {
 // apiProxyImage 代理拉取图片并直接返回二进制（同源）。
 // 作用：「从 URL 获取图标」时，前端要把图片画进 canvas 做自定义裁剪，
 // 跨域图片会污染 canvas（toDataURL 抛错），经本接口同源返回即可正常裁剪。
+// apiJump 外部链接跳转页。
+// 背景：飞牛桌面（app_service.url → trim_sac.entry）只解析含 ${host} 的地址，
+// 直接存 https://外部域名 会把 host/protocol 丢掉只剩 path。官方 customIcon 的做法是
+// 存 http://${host}/cgi/ThirdParty/<app>/index.cgi/?toURL=<外部URL>，打开后由跳转页跳到目标。
+// 本应用用独立的 /jump?to= 跳转页实现同样效果，不依赖官方 customIcon 扩展。
+func apiJump(query string) {
+	vals, err := url.ParseQuery(query)
+	if err != nil {
+		outErr(400, "参数错误")
+		return
+	}
+	to := strings.TrimSpace(vals.Get("to"))
+	if !strings.HasPrefix(to, "http://") && !strings.HasPrefix(to, "https://") {
+		outErr(400, "非法的跳转目标（仅允许 http/https 外部链接）")
+		return
+	}
+	// JSON 编码作为 JS 字符串字面量（防 </script> 注入），HTML 转义用于 href
+	blob, _ := json.Marshal(to)
+	jsLit := strings.ReplaceAll(string(blob), "</", "<\\/")
+	href := html.EscapeString(to)
+	page := `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>正在跳转…</title></head>` +
+		`<body style="font-family:system-ui,sans-serif;background:#f5f7fa;color:#303133;text-align:center;padding-top:80px">` +
+		`<p style="font-size:16px">正在打开外部链接…</p>` +
+		`<p><a id="go" href="` + href + `" style="color:#409eff;font-size:14px;word-break:break-all">` + href + `</a></p>` +
+		`<script>location.replace(` + jsLit + `);</script></body></html>`
+	writeRawHTML(page)
+}
+
+func writeRawHTML(s string) {
+	fmt.Println("Content-Type: text/html; charset=utf-8")
+	fmt.Println("Cache-Control: no-store")
+	fmt.Println()
+	fmt.Print(s)
+}
 func apiProxyImage(rawQuery string, isAdmin bool) {
 	if !isAdmin {
 		outErr(403, "仅管理员可操作")
