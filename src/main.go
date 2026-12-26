@@ -73,6 +73,7 @@ type Icon struct {
 	NoDisplay   bool   `json:"no_display"`
 	Disabled    bool   `json:"disabled"`
 	IconURL     string `json:"icon_url"`
+	FullURL     string `json:"full_url"`
 }
 
 type BackupRecord struct {
@@ -298,7 +299,7 @@ func iconURL(icon string) string {
 func queryIcons() ([]Icon, error) {
 	rows, err := db.Query(`
 		SELECT id, service_name, coalesce(title,''), coalesce(icon,''),
-		       coalesce("type",''), coalesce(url,''), is_admin, no_display
+		       coalesce("type",''), coalesce(url,''), is_admin, no_display, coalesce(full_url,'')
 		FROM app_service WHERE app_id = $1 ORDER BY id`, selfAppID)
 	if err != nil {
 		return nil, err
@@ -308,7 +309,7 @@ func queryIcons() ([]Icon, error) {
 	for rows.Next() {
 		var ic Icon
 		if err := rows.Scan(&ic.ID, &ic.ServiceName, &ic.Title, &ic.Icon,
-			&ic.Type, &ic.URL, &ic.IsAdmin, &ic.NoDisplay); err != nil {
+			&ic.Type, &ic.URL, &ic.IsAdmin, &ic.NoDisplay, &ic.FullURL); err != nil {
 			return nil, err
 		}
 		ic.IconURL = iconURL(ic.Icon)
@@ -710,10 +711,10 @@ func apiService(query string) {
 	var ic Icon
 	err := db.QueryRow(`
 		SELECT id, service_name, coalesce(title,''), coalesce(icon,''),
-		       coalesce("type",''), coalesce(url,''), is_admin, no_display
+		       coalesce("type",''), coalesce(url,''), is_admin, no_display, coalesce(full_url,'')
 		FROM app_service WHERE app_id=$1 AND service_name=$2`, selfAppID, name).
 		Scan(&ic.ID, &ic.ServiceName, &ic.Title, &ic.Icon, &ic.Type, &ic.URL,
-			&ic.IsAdmin, &ic.NoDisplay)
+			&ic.IsAdmin, &ic.NoDisplay, &ic.FullURL)
 	if err == sql.ErrNoRows {
 		outErr(404, "不存在")
 		return
@@ -734,6 +735,7 @@ type payload struct {
 	IsAdmin     bool   `json:"is_admin"`
 	IconBase64  string `json:"icon_base64"`
 	IconName    string `json:"icon_name"` // 已由 /api/upload 落盘的图标文件名，直接复用
+	FullUrl     string `json:"full_url"`  // 自定义 URL（反向代理/公网优先地址）
 }
 
 func (p *payload) normalize() error {
@@ -811,9 +813,9 @@ func apiCreate(body []byte, isAdmin bool) {
 	err := db.QueryRow(`
 		INSERT INTO app_service (app_id, service_name, title, icon, "type", url,
 		                         default_url, is_admin, control, full_url, no_display)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'',false) RETURNING id`,
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,false) RETURNING id`,
 		selfAppID, p.ServiceName, p.Title, iconPath, p.Type, p.URL, p.URL,
-		p.IsAdmin, defaultControl).Scan(&newID)
+		p.IsAdmin, defaultControl, strings.TrimSpace(p.FullUrl)).Scan(&newID)
 	if err != nil {
 		outErr(500, "新增失败: "+err.Error())
 		return
@@ -935,8 +937,8 @@ func apiUpdate(body []byte, isAdmin bool) {
 	}
 
 	_, err = db.Exec(`UPDATE app_service SET title=$1, icon=$2, "type"=$3, url=$4,
-		default_url=$5, is_admin=$6 WHERE app_id=$7 AND service_name=$8`,
-		p.Title, iconPath, p.Type, p.URL, p.URL, p.IsAdmin, selfAppID, p.ServiceName)
+		default_url=$5, is_admin=$6, full_url=$9 WHERE app_id=$7 AND service_name=$8`,
+		p.Title, iconPath, p.Type, p.URL, p.URL, p.IsAdmin, selfAppID, p.ServiceName, strings.TrimSpace(p.FullUrl))
 	if err != nil {
 		outErr(500, "更新失败: "+err.Error())
 		return

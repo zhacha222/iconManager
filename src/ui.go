@@ -375,55 +375,66 @@ html.dark #toast.err{background:#2b1d1d;border-color:#472626}
     </div>
 
     <div class="el-form-item">
-      <label>URL类型</label>
-      <div class="field">
-        <div class="radios">
-          <label><input type="radio" name="fUrlType" value="2" checked><span>外部链接</span></label>
-          <label><input type="radio" name="fUrlType" value="1"><span>NAS内部</span></label>
+        <label>URL类型</label>
+        <div class="field">
+          <div class="radios">
+            <label><input type="radio" name="fUrlType" value="1" checked><span>NAS内部</span></label>
+            <label><input type="radio" name="fUrlType" value="2"><span>外部链接</span></label>
+          </div>
+          <div class="hint" id="urlTypeHint">NAS内部：填端口与相对路径；外部链接：填完整链接，使用新标签页打开</div>
         </div>
       </div>
-    </div>
 
-    <div class="el-form-item">
-      <label>打开方式</label>
-      <div class="field">
-        <select class="el-input__inner" id="fType">
-          <option value="url">浏览器新标签页</option>
-          <option value="iframe">窗口模式(仅支持NAS内http协议及应用中心cgi页面)</option>
-        </select>
-      </div>
-    </div>
-
-    <div class="el-form-item">
-      <label>访问端口</label>
-      <div class="field">
-        <div class="el-input">
-          <input class="el-input__inner" id="fPort" placeholder="不填写即为NAS默认端口, 或输入应用端口号">
+      <div class="el-form-item">
+        <label>打开方式</label>
+        <div class="field">
+          <select class="el-input__inner" id="fType">
+            <option value="url">浏览器新标签页</option>
+            <option value="iframe">窗口模式(仅支持NAS内http协议及应用中心cgi页面)</option>
+          </select>
         </div>
       </div>
-    </div>
 
-    <div class="el-form-item">
-      <label><span class="req">*</span>访问路径</label>
-      <div class="field">
-        <div class="el-input">
-          <input class="el-input__inner" id="fPath" placeholder="内部链接输入相对访问路径，外部链接输入完整URL地址">
+      <div class="el-form-item" id="rowExtUrl" style="display:none">
+        <label><span class="req">*</span>外部链接地址</label>
+        <div class="field">
+          <div class="el-input">
+            <input class="el-input__inner" id="fExtUrl" placeholder="https://example.com/ 或 http://公网域名:端口/路径">
+          </div>
+          <div class="hint">外部链接需以 http:// 或 https:// 开头，保存后以新标签页打开</div>
         </div>
-        <div class="hint">路径必须以 / 开头或 http/https 开头</div>
       </div>
-    </div>
 
-    <div class="el-form-item">
-      <label>自定义URL</label>
-      <div class="field">
-        <div class="el-input">
-          <input class="el-input__inner" id="fFullUrl" placeholder="反向代理或公网访问时，可设置自定义URL">
+      <div class="el-form-item" id="rowPort">
+        <label>访问端口</label>
+        <div class="field">
+          <div class="el-input">
+            <input class="el-input__inner" id="fPort" placeholder="不填写即为NAS默认端口, 或输入应用端口号">
+          </div>
         </div>
-        <div class="hint">反向代理用户：可设置自定义反向代理地址，在非局域网模式下，将优先使用该地址进行访问。</div>
       </div>
-    </div>
 
-    <div class="el-form-item">
+      <div class="el-form-item" id="rowPath">
+        <label><span class="req">*</span>访问路径</label>
+        <div class="field">
+          <div class="el-input">
+            <input class="el-input__inner" id="fPath" placeholder="内部相对访问路径，如 / 或 /admin">
+          </div>
+          <div class="hint">NAS内部链接请填相对路径（以 / 开头），例如 /admin</div>
+        </div>
+      </div>
+
+      <div class="el-form-item">
+        <label>自定义URL</label>
+        <div class="field">
+          <div class="el-input">
+            <input class="el-input__inner" id="fFullUrl" placeholder="反向代理或公网访问时，可设置自定义URL">
+          </div>
+          <div class="hint">反向代理用户：可设置自定义反向代理地址，在非局域网模式下，将优先使用该地址进行访问。</div>
+        </div>
+      </div>
+
+      <div class="el-form-item">
       <label></label>
       <div class="field">
         <button class="el-btn el-btn--primary" id="btnSave">保存</button>
@@ -669,6 +680,22 @@ function resetUpBox(url){
   }
 }
 
+/* URL类型联动（对齐原扩展：外部链接强制新标签页、清空并禁用端口，内部链接可改端口与打开方式） */
+function applyUrlTypeUI(){
+  const v = (document.querySelector('input[name=fUrlType]:checked') || {}).value || '1';
+  const ext = v === '2';
+  $('#rowExtUrl').style.display = ext ? '' : 'none';
+  $('#rowPort').style.display = ext ? 'none' : '';
+  $('#rowPath').style.display = ext ? 'none' : '';
+  if(ext){
+    $('#fType').value = 'url';
+    $('#fType').disabled = true;
+  }else{
+    $('#fType').disabled = false;
+  }
+}
+document.querySelectorAll('input[name=fUrlType]').forEach(r => r.addEventListener('change', applyUrlTypeUI));
+
 function openNew(){
   EDITING = null;
   $('#formTitle').textContent = '新增图标';
@@ -677,10 +704,12 @@ function openNew(){
   $('#fTitle').value = '';
   $('#fPort').value = '';
   $('#fPath').value = '';
+  $('#fExtUrl').value = '';
   $('#fFullUrl').value = '';
   $('#fType').value = 'url';
   document.querySelector('input[name=fAdmin][value=t]').checked = true;
-  document.querySelector('input[name=fUrlType][value="2"]').checked = true;
+  document.querySelector('input[name=fUrlType][value="1"]').checked = true;
+  applyUrlTypeUI();
   resetUpBox(null);
   showForm();
   $('#fName').focus();
@@ -695,22 +724,31 @@ async function openEdit(name){
     $('#fName').disabled = true;
     $('#fTitle').value = it.title || '';
     $('#fType').value = it.type || 'url';
+    $('#fFullUrl').value = it.full_url || '';
 
-    // 从 url 里拆端口与路径
-    let port = '', path = it.url || '';
-    const m = path.match(/^https?:\/\/[^/:]+:(\d+)(\/.*)?$/);
-    if(m){ port = m[1]; path = m[2] || '/'; }
-    $('#fPort').value = port;
-    $('#fPath').value = path;
-    $('#fFullUrl').value = '';
-
-    document.querySelector('input[name=fAdmin][value="' + (it.is_admin ? 't' : 'f') + '"]').checked = true;
-    document.querySelector('input[name=fUrlType][value="' + (path.startsWith('http') ? '2' : '1') + '"]').checked = true;
+    const u = it.url || '';
+    // 含 ${host} 或不带 http 前缀的相对路径 → NAS内部；完整 http(s) 外部地址 → 外部链接
+    const isExt = /^https?:\/\//i.test(u) && u.indexOf('${host}') < 0;
+    if(isExt){
+      document.querySelector('input[name=fUrlType][value="2"]').checked = true;
+      $('#fExtUrl').value = u;
+      $('#fPort').value = '';
+      $('#fPath').value = '';
+      $('#fType').value = 'url';
+    }else{
+      document.querySelector('input[name=fUrlType][value="1"]').checked = true;
+      let port = '', path = u;
+      const m = u.match(/^https?:\/\/(?:\$\{host\}|[^/:]+)(?::(\d+))?(\/.*)?$/);
+      if(m){ port = m[1] || ''; path = m[2] || '/'; }
+      $('#fPort').value = port;
+      $('#fPath').value = path;
+      $('#fExtUrl').value = '';
+    }
+    applyUrlTypeUI();
     resetUpBox(rel(it.icon_url));
     showForm();
   }catch(e){ toast('加载失败：' + e.message, 'err'); }
 }
-
 /* ================= 自定义裁剪（对齐原扩展：左选框九宫格 + 右预览） ================= */
 let UPLOAD_RAW = null;     // 原始图片 dataURL（供裁剪/重裁使用）
 let CROP_CB = null;        // 裁剪完成回调
@@ -1028,25 +1066,48 @@ $('#fIconUrl').addEventListener('keydown', e => {
 bindCropPointer();
 /* 组装地址 */
 function buildUrl(){
-  const urlType = document.querySelector('input[name=fUrlType]:checked').value;
+  const urlType = (document.querySelector('input[name=fUrlType]:checked') || {}).value || '1';
+  if(urlType === '2'){
+    // 外部链接：直接取外部链接框的完整地址
+    return $('#fExtUrl').value.trim();
+  }
+  // NAS内部：端口 + 相对路径 → http://${host}[:port]/path
   const port = $('#fPort').value.trim();
-  let path = $('#fPath').value.trim();
+  const path = $('#fPath').value.trim();
   if(!path) return '';
-
-  // 外部链接：必须 http(s) 开头
-  if(/^https?:\/\//i.test(path)){
-    return path;
-  }
-  // 内网/IP 形式：补协议
-  if(/^\d{1,3}(\.\d{1,3}){3}/.test(path) || path.startsWith('localhost')){
-    return 'http://' + path + (port && !path.includes(':') ? ':' + port : '');
-  }
-  // 相对路径
-  if(port) return 'http://${host}:' + port + (path.startsWith('/') ? path : '/' + path);
-  return path.startsWith('/') ? path : '/' + path;
+  const p = path.startsWith('/') ? path : '/' + path;
+  return port ? ('http://${host}:' + port + p) : ('http://${host}' + p);
 }
 
 $('#btnSave').addEventListener('click', async () => {
+  const urlType = (document.querySelector('input[name=fUrlType]:checked') || {}).value || '1';
+  // 外部链接校验
+  if(urlType === '2'){
+    const ext = $('#fExtUrl').value.trim();
+    if(!ext){ toast('请填写外部链接地址', 'err'); $('#fExtUrl').focus(); return; }
+    if(!/^https?:\/\/.+/i.test(ext)){ toast('外部链接需以 http:// 或 https:// 开头', 'err'); $('#fExtUrl').focus(); return; }
+  }else{
+    // NAS内部校验：路径不能以 http 开头（对齐原扩展提示）
+    const path = $('#fPath').value.trim();
+    const port = $('#fPort').value.trim();
+    if(/^https?:\/\//i.test(path)){
+      toast('NAS内部链接需要在访问路径中填写相对路径（如 /admin），不要填完整网址', 'err');
+      $('#fPath').focus(); return;
+    }
+    if(port && !/^\d{1,5}$/.test(port)){
+      toast('访问端口需为数字（1-65535）', 'err'); $('#fPort').focus(); return;
+    }
+    if(port && (+port < 1 || +port > 65535)){
+      toast('访问端口需在 1-65535 之间', 'err'); $('#fPort').focus(); return;
+    }
+  }
+
+  const fullUrl = $('#fFullUrl').value.trim();
+  if(fullUrl && !/^https?:\/\/|^\/\//i.test(fullUrl) && !fullUrl.startsWith('/')){
+    toast('自定义URL格式不正确，请填完整地址（http/https）或以 / 开头的路径', 'err');
+    $('#fFullUrl').focus(); return;
+  }
+
   const url = buildUrl();
   const payload = {
     // 编辑时 service_name 用原始完整名（输入框显示的是剥掉 customIcon. 前缀的名字）
@@ -1054,6 +1115,7 @@ $('#btnSave').addEventListener('click', async () => {
     title: $('#fTitle').value.trim(),
     type: $('#fType').value,
     url: url,
+    full_url: fullUrl,
     is_admin: document.querySelector('input[name=fAdmin]:checked').value === 't'
   };
   // 只有本地选的图片（data URI）才作为 base64 提交；
@@ -1063,8 +1125,8 @@ $('#btnSave').addEventListener('click', async () => {
   if(!payload.title){ toast('请填写图标显示名称', 'err'); return; }
   if(!url){ toast('请填写访问路径', 'err'); return; }
   if(!EDITING && !payload.service_name){ toast('请填写服务名称', 'err'); return; }
-  if(payload.type === 'iframe' && !url.startsWith('/')){
-    toast('窗口模式需要在访问路径中设置相对路径', 'err'); return;
+  if(payload.type === 'iframe' && !(url.startsWith('/') || url.startsWith('http://${host}'))){
+    toast('窗口模式仅支持 NAS 内部相对路径，请改用浏览器新标签页', 'err'); return;
   }
 
   const btn = $('#btnSave');
@@ -1083,7 +1145,6 @@ $('#btnSave').addEventListener('click', async () => {
     toast('保存失败：' + e.message, 'err');
   }finally{ btn.disabled = false; btn.classList.remove('is-loading'); }
 });
-
 $('#btnCancel').addEventListener('click', showList);
 $('#btnBack').addEventListener('click', showList);
 
